@@ -38,6 +38,7 @@ PAGES   = 128
 DEVICE  = TI-84+SE
 # the conversion dictionaries: 20 pages in the middle of the SE's archive
 DICT_PAGE   = 40
+PRIV_PAGE   = 7C
 DICT_BUDGET = 327680
 else
 BANKS   = 1-7,33-39
@@ -45,6 +46,7 @@ FIXED   = 3B
 PAGES   = 64
 DEVICE  = TI-84+
 DICT_PAGE   = 08
+PRIV_PAGE   = 3C
 DICT_BUDGET = 131072
 endif
 
@@ -94,9 +96,12 @@ CFLAGS  = -mz80 --std-sdcc11 --opt-code-size --constseg CONST $(DEFS) -DDICT_PAG
 # app: in RAM)
 COMMON_C = kernel/isr.c kernel/far.c kernel/usb.c kernel/kbd.c
 COMMON_S = platform/$(PLATFORM)/crt0.s platform/$(PLATFORM)/farcall.s kernel/usb_ll.s
+ifneq ($(PLATFORM),tios)
+COMMON_S += platform/os/flash.s
+endif
 # everything else is placed in flash pages 1.. by tools/banker.py: the
 # kernel (kernel/), the library (lib/) and the applications (app/)
-BANKED_C = platform/$(PLATFORM)/main.c kernel/power.c \
+BANKED_C = platform/$(PLATFORM)/main.c kernel/power.c kernel/flash.c \
            kernel/input.c kernel/ui.c kernel/lcd.c kernel/fmt.c kernel/usb_ctl.c kernel/ncm.c kernel/heap.c \
            lib/net/sys_arch.c lib/net/time84.c lib/net/netif_ncm.c lib/net/net84.c \
            lib/net/sock84.c lib/net/tls84.c lib/net/kx84.c lib/font/font.c lib/ime/ime.c lib/ime/dict.c \
@@ -233,16 +238,22 @@ $(JIS_BIN): tools/mkjis84.py
 	@mkdir -p $(B)
 	$(PY) tools/mkjis84.py $@
 
-$(B)/lwip84.rom: $(B)/lwip84.ihx tools/mkrom.py $(FONT_BIN) $(JIS_BIN) $(DICT_BIN)
+# the privileged page: flash writes (kernel/flash.c)
+$(B)/priv.bin: tools/mkpriv.py
+	@mkdir -p $(B)
+	$(PY) tools/mkpriv.py $@
+
+$(B)/lwip84.rom: $(B)/lwip84.ihx tools/mkrom.py $(FONT_BIN) $(JIS_BIN) $(DICT_BIN) $(B)/priv.bin
 	$(PY) tools/mkrom.py --pages $(PAGES) --pagelist $(B)/pages.txt $(FONT_ARG) \
-	    --data 2A:$(JIS_BIN) --data $(DICT_PAGE):$(DICT_BIN) $< $@
+	    --data 2A:$(JIS_BIN) --data $(DICT_PAGE):$(DICT_BIN) --data $(PRIV_PAGE):$(B)/priv.bin $< $@
 	@grep -E "^_(CODE|CONST|HOME|GSINIT|GSFINAL|INITIALIZER|DATA|BSS|INITIALIZED) " $(B)/lwip84.map | sort -u
 
 # OS upgrade for the calculator, signed with TI's public OS key 0A
 # (tools/get-key.sh); send it with TiLP or TI Connect.
 KEY ?= keys/0A.key
-$(B)/lwip84.8xu: $(B)/lwip84.rom $(KEY)
-	mktiupgrade -p -k $(KEY) -d $(DEVICE) -v 1.0 $< $@ $$(cat $(B)/pages.txt)
+$(B)/lwip84.8xu: $(B)/lwip84.rom $(KEY) tools/upgrade_rom.py
+	$(PY) tools/upgrade_rom.py $< $(B)/pages.txt $(PRIV_PAGE) $(B)/upgrade.rom $(B)/upgrade-pages.txt
+	mktiupgrade -p -k $(KEY) -d $(DEVICE) -v 1.0 $(B)/upgrade.rom $@ $$(cat $(B)/upgrade-pages.txt)
 
 $(KEY):
 	tools/get-key.sh

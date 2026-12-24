@@ -70,3 +70,25 @@ void xram_write(uint32_t addr, const void *src, uint16_t len)
 {
     xram_copy(addr, (uint8_t *)src, len, 1);
 }
+
+static uint8_t xram_page(uint32_t a)
+{
+    return XRAM_PAGE + ((uint8_t)(a >> 16) << 2 | (uint8_t)(a >> 8) >> 6);
+}
+
+uint8_t xram_get8(uint32_t a)
+{
+    uint8_t old = port_bank_a, v;
+    port_bank_a = xram_page(a);
+    v = *(volatile uint8_t *)(0x4000 | ((uint16_t)a & 0x3FFF));
+    port_bank_a = old;
+    return v;
+}
+
+void xram_put8(uint32_t a, uint8_t v)
+{
+    uint8_t old = port_bank_a;
+    port_bank_a = xram_page(a);
+    *(volatile uint8_t *)(0x4000 | ((uint16_t)a & 0x3FFF)) = v;
+    port_bank_a = old;
+}

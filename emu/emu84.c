@@ -13,6 +13,8 @@
  *   -d          print OS debug output (port FEh, DEBUG builds only)
  *   -u          attach the virtual USB host (see usb.c)
  *   -n SOCKET   with -u: bridge NCM frames to passt's UNIX socket SOCKET
+ *   -w FILE     write the flash to FILE at the end (a ROM to start again from:
+ *               what the OS saved in flash stays, RAM is lost)
  *
  * Commands (one per line):
  *   run MS                 run for MS milliseconds of emulated time
@@ -105,6 +107,11 @@ static void check_fetch(uint16_t addr)
                 "(outside TI-OS's limits)\n", page, addr);
         ti.fault = 1;
     } else if (!fl) {
+        /* allowed between the limits of ports 25h/26h (inclusive), counted
+         * in 1 KiB blocks of the RAM chip, once the OS has set them */
+        uint16_t blk = (uint16_t)(((page & 7) * 0x4000 + (addr & 0x3FFF)) >> 10);
+        if (ti.ram_exec_set && blk >= ti.ram_lo && blk <= ti.ram_hi)
+            return;
         fprintf(stderr, "emu84: FAULT: opcode fetch from RAM page %02X at %04X\n", page, addr);
         ti.fault = 1;
     } else if (page >= ti.exec_lo && page <= ti.exec_hi) {
@@ -120,11 +127,76 @@ static uint8_t mem_read(uint16_t addr)
     return *map_addr(addr, &fl);
 }
 
+/* The flash chip's commands (AMD style, byte mode), taken only while port
+ * 14h has unlocked flash: AAh to xAAAh, 55h to x555h, then A0h and the
+ * byte to program (bits only go from 1 to 0), or 80h, AAh, 55h and 30h to
+ * a 64 KiB sector to erase it.  Both finish at once.  The last 64 KiB
+ * (boot code, certificate, privileged pages) cannot be erased, and the
+ * boot and certificate pages not be programmed. */
+static int flash_command(uint32_t chip, uint8_t v)
+{
+    uint16_t low = chip & 0xFFF;
+    uint32_t size = ti.flash_pages * 0x4000u;
+    if (!ti.flash_unlocked)
+        return 0;
+    if (v == 0xF0 && ti.flash_cmd != 3) {
+        ti.flash_cmd = 0;
+        return 1;
+    }
+    switch (ti.flash_cmd) {
+    case 0: case 4:
+        if (v == 0xAA && low == 0xAAA) {
+            ti.flash_cmd++;
+            return 1;
+        }
+        break;
+    case 1: case 5:
+        if (v == 0x55 && low == 0x555) {
+            ti.flash_cmd++;
+            return 1;
+        }
+        break;
+    case 2:
+        if (v == 0xA0 && low == 0xAAA) {
+            ti.flash_cmd = 3;
+            return 1;
+        }
+        if (v == 0x80 && low == 0xAAA) {
+            ti.flash_cmd = 4;
+            return 1;
+        }
+        break;
+    case 3:
+        ti.flash_cmd = 0;
+        if (chip >= size - 0x8000) {
+            fprintf(stderr, "emu84: program of boot/certificate page %02X refused\n", chip >> 14);
+            return 1;
+        }
+        ti.flash[chip] &= v;
+        return 1;
+    case 6:
+        ti.flash_cmd = 0;
+        if (v == 0x30) {
+            if (chip >= size - 0x10000) {
+                fprintf(stderr, "emu84: erase of the boot sector refused\n");
+                return 1;
+            }
+            memset(ti.flash + (chip & ~0xFFFFu), 0xFF, 0x10000);
+            return 1;
+        }
+        break;
+    }
+    ti.flash_cmd = 0;
+    return 0;
+}
+
 static void mem_write(uint16_t addr, uint8_t v)
 {
     int fl;
     uint8_t *p = map_addr(addr, &fl);
     if (fl) {
+        if (flash_command((uint32_t)(p - ti.flash), v))
+            return;
         if (!ti.warned_flash_write) {
             fprintf(stderr, "emu84: write to flash at %04X (pc %04X) ignored\n",
                     addr, ti.cpu.pc);
@@ -418,6 +490,8 @@ static uint8_t port_in(uint8_t p)
     case 0x20: return ti.cpu_speed;
     case 0x22: return ti.exec_lo;
     case 0x23: return ti.exec_hi;
+    case 0x25: return ti.ram_lo;
+    case 0x26: return ti.ram_hi;
     case 0x21: return ti.flash_pages == 128 ? 0x21 : 0x20;
     case 0x30: case 0x33: case 0x36: return ti.crys[(p - 0x30) / 3].ctl;
     case 0x31: case 0x34: case 0x37: return ti.crys[(p - 0x31) / 3].loop_ctrl;
@@ -505,7 +579,20 @@ static void port_out(uint8_t p, uint8_t v)
     case 0x07: ti.bank_b = v & 0x80 ? (0x80 | (v & 7)) : (v & (ti.flash_pages - 1)); break;
     case 0x10: case 0x12: lcd_cmd(v); break;
     case 0x11: case 0x13: lcd_data_write(v); break;
-    case 0x14: ti.flash_unlocked = v & 1; break;
+    case 0x14: {
+        /* only from the privileged pages: the last 64 KiB sector's */
+        uint16_t pc = ti.cpu.pc;
+        uint8_t page = pc < 0x4000 ? 0 : pc < 0x8000 ? ti.bank_a : 0xFF;
+        if (page >= ti.flash_pages - 4 && page < ti.flash_pages && !(page & 0x80))
+            ti.flash_unlocked = v & 1;
+        else
+            fprintf(stderr, "emu84: port 14h written outside the privileged pages (pc %04X)\n", pc);
+        if (!ti.flash_unlocked)
+            ti.flash_cmd = 0;
+        break;
+    }
+    case 0x25: if (ti.flash_unlocked) { ti.ram_lo = v; ti.ram_exec_set = 1; } break;
+    case 0x26: if (ti.flash_unlocked) { ti.ram_hi = v; ti.ram_exec_set = 1; } break;
     case 0x22: if (ti.flash_unlocked) ti.exec_lo = v; break;
     case 0x23: if (ti.flash_unlocked) ti.exec_hi = v; break;
     case 0x20: ti.cpu_speed = v & 3 ? 1 : 0; break;
@@ -793,11 +880,13 @@ int main(int argc, char **argv)
             use_usb = 1;
         else if (!strcmp(argv[i], "-n") && i + 1 < argc)
             tap = argv[++i];
+        else if (!strcmp(argv[i], "-w") && i + 1 < argc)
+            ti.flash_out = argv[++i];
         else
             rom = argv[i];
     }
     if (!rom) {
-        fprintf(stderr, "usage: emu84 [-s script] [-se] [-r48] [-app] [-d] [-u [-n tap]] rom.bin\n");
+        fprintf(stderr, "usage: emu84 [-s script] [-se] [-r48] [-app] [-d] [-u [-n tap]] [-w flash.out] rom.bin\n");
         return 2;
     }
     ti.flash_pages = se ? 128 : 64;
@@ -890,6 +979,13 @@ int main(int argc, char **argv)
             rc = 1;
     }
     usb_shutdown();
+    if (ti.flash_out) {                 /* the flash as the OS left it: a ROM to start again from */
+        FILE *o = fopen(ti.flash_out, "wb");
+        if (!o || fwrite(ti.flash, 1, ti.flash_pages * 0x4000u, o) != ti.flash_pages * 0x4000u)
+            perror(ti.flash_out);
+        if (o)
+            fclose(o);
+    }
     if (ti.fault) {
         print_regs();
         return 3;

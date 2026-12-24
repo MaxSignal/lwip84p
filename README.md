@@ -234,6 +234,38 @@ the 48K build (`TI84P_RAM48`, layout in `kernel/kernel.h` and
 `app/browser/html.h`) fits everything into its 16 KiB. `emu84 -r48`
 behaves like those calculators.
 
+### Flash writes
+
+Data that must outlast the batteries can go to flash pages the OS image
+leaves free (`kernel/flash.c`: `k_flash_ok`, `k_flash_program`,
+`k_flash_erase`; the standalone OS only, the TI-OS apps get 0 from
+`k_flash_ok`):
+
+- port 14h, which lets flash be written, may only be set from the
+  privileged page, 3Ch (7Ch on the SE). `tools/mkpriv.py` makes it (an
+  unlock and a lock routine, which also set the RAM execution limits of
+  ports 25h/26h, and a signature that `k_flash_ok` looks for);
+  `tools/upgrade_rom.py` puts it in the OS upgrade as page 1Ch, which the
+  boot code writes to the top of flash.
+- the flash chip cannot be read while it programs or erases, so
+  `platform/os/flash.s` copies its routine to RAM and runs it with
+  interrupts off: the AMD command cycles (AAh to AAAh, 55h to 555h, A0h,
+  the byte; or 80h, AAh, 55h, 30h for a sector), polling bit 7.
+  Programming a byte takes some microseconds; erasing a 64 KiB sector
+  about a second, with everything stopped.
+- while that happens, a mark sits in extended RAM (`XRAM_FLASH_MARK`,
+  kept through a reset): found at start, it means writing flash reset the
+  calculator, and `k_flash_ok` says 0 from then on instead of a reset at
+  every start (batteries out clear it).
+- `xram_get8` / `xram_put8` read and write one byte of extended RAM
+  without `xram_read`'s copy loop.
+
+`emu84` models the command cycles (only while port 14h allows them, and
+port 14h only from the privileged pages; the boot sector cannot be
+erased), the RAM execution limits, and with `-w out.rom` writes the flash
+back at the end: started again from `out.rom`, extended RAM is empty, as
+after the batteries were out.
+
 ### USB
 
 `kernel/usb.c` drives the MUSBFDRC controller as a device with one CDC-NCM
@@ -328,7 +360,8 @@ screen
 EOF
 ```
 
-Commands: `run MS`, `waitlog TEXT MS`, `key NAME`, `down`/`up NAME`, `on`, `stack`,
+Options: `-se`, `-r48`, `-app`, `-d`, `-u [-n SOCKET]`, `-w FILE` (the
+flash to FILE at the end). Commands: `run MS`, `waitlog TEXT MS`, `key NAME`, `down`/`up NAME`, `on`, `stack`,
 `vbusglitch MS`, `screen [FILE.pbm]`, `regs`, `dumpram FILE`,
 `profile on|FILE`, `quit`. The PC's `127.0.0.1` is `192.168.84.1` for the
 calculator. `tools/typekeys.py [--mode a] TEXT` turns text into `key`

@@ -38,6 +38,10 @@ struct ti84 {
     uint64_t now_ps, next_hwtimer, next_event;
     uint32_t rtc_base;
     uint8_t exec_lo, exec_hi;           /* ports 22h/23h */
+    uint8_t ram_lo, ram_hi;             /* ports 25h/26h: RAM execution limits, 1 KiB blocks */
+    int ram_exec_set;                   /* written since reset (else no RAM execution) */
+    int flash_cmd;                      /* the flash chip's command cycles so far */
+    const char *flash_out;              /* -w: the flash written back here at the end */
     int debug_out, warned_flash_write, halt_warned, fault;
     int profiling;
     uint32_t *prof;                     /* samples per (bank << 16 | pc) */

@@ -77,6 +77,7 @@ void far_read(uint8_t page, uint16_t addr, void *dst, uint16_t len);
 #define XRAM_SSH_STATE 0x3640UL         /* SSH login while it is not running */
 #define XRAM_SSH 0x3690UL               /* terminal scrollback */
 #define XRAM_SSH_LINES 100u
+#define XRAM_FLASH_MARK 0x3FF0UL        /* 4 bytes: flash being written (kernel/flash.c) */
 #else
 #define XRAM_SIZE 0x18000UL
 #define XRAM_BROWSER 0x00000UL          /* 61.5 KiB: web page (app/browser/html.h) */
@@ -86,11 +87,22 @@ void far_read(uint8_t page, uint16_t addr, void *dst, uint16_t len);
 #define XRAM_CON 0x16000UL              /* 3 KiB: console history */
 #define XRAM_CON_LINES 128u
 #define XRAM_SSH_STATE 0x16C00UL        /* SSH login while it is not running */
+#define XRAM_FLASH_MARK 0x16CF0UL       /* 4 bytes: flash being written (kernel/flash.c) */
 #define XRAM_HIST 0x16D00UL             /* 4.75 KiB: browser history */
 #define XRAM_HIST_SIZE 0x1300u
 #endif
 void xram_read(uint32_t addr, void *dst, uint16_t len);
 void xram_write(uint32_t addr, const void *src, uint16_t len);
+uint8_t xram_get8(uint32_t addr);       /* one byte, without the copy loop */
+void xram_put8(uint32_t addr, uint8_t v);
+
+/* flash writes (kernel/flash.c): in the OS only, which has its privileged
+ * page for them (tools/mkpriv.py).  For pages the OS image leaves free:
+ * a write only turns bits from 1 to 0; erasing makes the 64 KiB sector of
+ * a page all FFh and stops everything for about a second. */
+uint8_t k_flash_ok(void);               /* 0: no flash writes here */
+void k_flash_program(uint8_t page, uint16_t addr, const void *src, uint16_t len);  /* 4000h.. */
+void k_flash_erase(uint8_t page);
 
 /* power */
 extern volatile uint8_t k_on_pressed, k_on_masked;
